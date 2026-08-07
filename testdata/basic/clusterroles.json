@@ -1,0 +1,6 @@
+{"items":[
+ {"metadata":{"name":"cluster-admin"},"rules":[{"apiGroups":["*"],"resources":["*"],"verbs":["*"]}]},
+ {"metadata":{"name":"view"},"rules":[{"apiGroups":[""],"resources":["pods","secrets","services"],"verbs":["get","list","watch"]}]},
+ {"metadata":{"name":"edit"},"rules":[{"apiGroups":[""],"resources":["pods","secrets","configmaps"],"verbs":["get","list","watch","create","update","patch","delete"]}]},
+ {"metadata":{"name":"secret-admin"},"rules":[{"apiGroups":[""],"resources":["secrets"],"verbs":["*"]}]}
+]}

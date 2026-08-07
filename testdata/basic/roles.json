@@ -1,0 +1,3 @@
+{"items":[
+ {"metadata":{"namespace":"payments","name":"deployer"},"rules":[{"apiGroups":["apps"],"resources":["deployments"],"verbs":["create","update","patch","delete","get","list"]}]}
+]}

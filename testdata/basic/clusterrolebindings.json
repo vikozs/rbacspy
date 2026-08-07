@@ -1,0 +1,5 @@
+{"items":[
+ {"metadata":{"name":"admins"},"roleRef":{"kind":"ClusterRole","name":"cluster-admin"},"subjects":[{"kind":"Group","name":"platform-admins"}]},
+ {"metadata":{"name":"argocd-app-controller"},"roleRef":{"kind":"ClusterRole","name":"cluster-admin"},"subjects":[{"kind":"ServiceAccount","name":"argocd-application-controller","namespace":"argocd"}]},
+ {"metadata":{"name":"devs-view"},"roleRef":{"kind":"ClusterRole","name":"view"},"subjects":[{"kind":"Group","name":"developers"}]}
+]}

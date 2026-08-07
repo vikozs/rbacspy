@@ -1,0 +1,5 @@
+{"items":[
+ {"metadata":{"namespace":"payments","name":"deploy-bot"},"roleRef":{"kind":"Role","name":"deployer"},"subjects":[{"kind":"ServiceAccount","name":"ci-deployer","namespace":"payments"}]},
+ {"metadata":{"namespace":"payments","name":"contractor-edit"},"roleRef":{"kind":"ClusterRole","name":"edit"},"subjects":[{"kind":"User","name":"contractor-jones"}]},
+ {"metadata":{"namespace":"legacy","name":"secret-mgr"},"roleRef":{"kind":"ClusterRole","name":"secret-admin"},"subjects":[{"kind":"Group","name":"legacy-ops"}]}
+]}

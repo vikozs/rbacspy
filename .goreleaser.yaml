@@ -1,0 +1,83 @@
+# goreleaser configuration for rbacspy.
+# Builds static binaries for linux/darwin/windows on amd64/arm64, archives them,
+# generates a checksums file, and signs that checksums file with cosign using
+# keyless (OIDC) signing — no private keys to manage, matching the trusted-
+# publishing model used for the Python tools.
+version: 2
+
+project_name: rbacspy
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: rbacspy
+    main: ./cmd/rbacspy
+    binary: rbacspy
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: rbacspy
+    format: tar.gz
+    format_overrides:
+      - goos: windows
+        format: zip
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - README.md
+      - LICENSE
+
+checksum:
+  name_template: "checksums.txt"
+  algorithm: sha256
+
+# Keyless signing of the checksums file with cosign. Requires the workflow to
+# have id-token: write and cosign installed. Verifiers can check provenance
+# without any distributed public key.
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sig"
+    certificate: "${artifact}.pem"
+    args:
+      - sign-blob
+      - "--output-signature=${signature}"
+      - "--output-certificate=${certificate}"
+      - "${artifact}"
+      - "--yes"
+    artifacts: checksum
+    output: true
+
+changelog:
+  sort: asc
+  use: github
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+      - Merge pull request
+      - Merge branch
+
+release:
+  draft: false
+  prerelease: auto
+  footer: |
+    ---
+    Verify the checksums signature (keyless cosign):
+
+    ```
+    cosign verify-blob \
+      --certificate checksums.txt.pem \
+      --signature checksums.txt.sig \
+      --certificate-identity-regexp 'https://github.com/vikozs/rbacspy' \
+      --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
+      checksums.txt
+    ```

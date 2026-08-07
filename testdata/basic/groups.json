@@ -1,0 +1,5 @@
+{"items":[
+ {"metadata":{"name":"platform-admins"},"users":["alice","bob"]},
+ {"metadata":{"name":"developers"},"users":["carol","dave","erin"]},
+ {"metadata":{"name":"legacy-ops"},"users":["frank"]}
+]}
