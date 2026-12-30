@@ -8,29 +8,76 @@ import (
 	"github.com/vikozs/rbacspy/internal/model"
 )
 
-// Spec is a permission question.
+// Spec is a permission question. Build it with ParseResource, which fills in the
+// API group and scope of built-in resources.
 type Spec struct {
-	Verb      string // e.g. "delete"; "*" matches anything
-	Resource  string // e.g. "secrets"; "*" matches anything
-	Namespace string // "" == any namespace (cluster-wide + all namespaced)
+	Verb      string   // e.g. "delete"; "*" matches anything
+	Resource  string   // e.g. "secrets", "pods/exec"; "*" matches anything
+	Groups    []string // API groups to consider; empty == any, "" == core
+	Namespace string   // "" == any namespace (cluster-wide + all namespaced)
+
+	clusterScoped bool // a RoleBinding cannot grant it
 }
 
 // WhoCan returns every grant of the requested permission.
 func WhoCan(st model.State, spec Spec) []model.Grant {
+	grants := Walk(st, func(rules []model.PolicyRule, namespaced bool) (bool, []string) {
+		if namespaced && !namespacedPossible(spec) {
+			return false, nil
+		}
+		return rulesAllow(rules, spec)
+	})
+	var out []model.Grant
+	for _, g := range grants {
+		if spec.Namespace != "" && !g.ClusterWide && g.Namespace != spec.Namespace {
+			continue
+		}
+		g.Verb, g.Resource = spec.Verb, spec.Resource
+		out = append(out, g)
+	}
+	return out
+}
+
+// namespacedPossible reports whether a RoleBinding can grant this at all. It
+// cannot for cluster-scoped resources, with two exceptions: a request for one
+// named Namespace or Project is authorized inside that very namespace, and so is
+// the "use" of a security context constraint.
+func namespacedPossible(spec Spec) bool {
+	if !spec.clusterScoped {
+		return true
+	}
+	verb := strings.ToLower(spec.Verb)
+	switch base, _, _ := strings.Cut(spec.Resource, "/"); base {
+	case "namespaces", "projects":
+		return !contains([]string{"list", "watch", "create", "deletecollection"}, verb)
+	case "securitycontextconstraints":
+		return verb == "use" || verb == "*"
+	}
+	return false
+}
+
+// Match decides whether a role's rules grant what the caller is looking for.
+// names is non-empty when the grant is limited to those objects.
+type Match func(rules []model.PolicyRule, namespaced bool) (ok bool, names []string)
+
+// Walk follows every binding to its role and subjects, and returns one grant
+// per subject and path whose rules match.
+func Walk(st model.State, match Match) []model.Grant {
 	var grants []model.Grant
 
 	// ClusterRoleBindings apply cluster-wide (all namespaces).
 	for _, crb := range st.ClusterRoleBindings {
-		cr, ok := st.ClusterRole(crb.RoleRef.Name)
-		if !ok {
+		cr, found := st.ClusterRole(crb.RoleRef.Name)
+		if !found {
 			continue
 		}
-		if !rulesAllow(cr.Rules, spec) {
+		ok, names := match(cr.Rules, false)
+		if !ok {
 			continue
 		}
 		via := []string{"ClusterRoleBinding/" + crb.Meta.Name, "ClusterRole/" + cr.Meta.Name}
 		for _, sub := range crb.Subjects {
-			grants = append(grants, expandSubject(st, sub, spec, "", true, via)...)
+			grants = append(grants, expandSubject(st, sub, "", true, names, via)...)
 		}
 	}
 
@@ -57,15 +104,13 @@ func WhoCan(st model.State, spec Spec) []model.Grant {
 		default:
 			continue
 		}
-		if spec.Namespace != "" && rb.Meta.Namespace != spec.Namespace {
-			continue
-		}
-		if !rulesAllow(rules, spec) {
+		ok, names := match(rules, true)
+		if !ok {
 			continue
 		}
 		via := []string{"RoleBinding/" + rb.Meta.Namespace + "/" + rb.Meta.Name, refDesc}
 		for _, sub := range rb.Subjects {
-			grants = append(grants, expandSubject(st, sub, spec, rb.Meta.Namespace, false, via)...)
+			grants = append(grants, expandSubject(st, sub, rb.Meta.Namespace, false, names, via)...)
 		}
 	}
 
@@ -75,36 +120,53 @@ func WhoCan(st model.State, spec Spec) []model.Grant {
 // expandSubject turns a binding subject into concrete grants. A Group subject is
 // expanded into its member users (via OpenShift Group objects) *and* kept as the
 // group itself, because the group binding is the thing that grants access.
-func expandSubject(st model.State, sub model.Subject, spec Spec, ns string, clusterWide bool, via []string) []model.Grant {
-	base := model.Grant{
-		Subject: sub, Verb: spec.Verb, Resource: spec.Resource,
-		Namespace: ns, ClusterWide: clusterWide, Via: via,
-	}
-	grants := []model.Grant{base}
-
+func expandSubject(st model.State, sub model.Subject, ns string, clusterWide bool, names, via []string) []model.Grant {
+	grants := []model.Grant{{
+		Subject: sub, Namespace: ns, ClusterWide: clusterWide, ResourceNames: names, Via: via,
+	}}
 	if sub.Kind == "Group" {
 		for _, user := range st.GroupUsers(sub.Name) {
 			grants = append(grants, model.Grant{
-				Subject:     model.Subject{Kind: "User", Name: user},
-				Verb:        spec.Verb,
-				Resource:    spec.Resource,
-				Namespace:   ns,
-				ClusterWide: clusterWide,
-				Via:         append(append([]string{}, via...), "via Group/"+sub.Name),
+				Subject:       model.Subject{Kind: "User", Name: user},
+				Namespace:     ns,
+				ClusterWide:   clusterWide,
+				ResourceNames: names,
+				FromGroup:     sub.Name,
+				Via:           append(append([]string{}, via...), "via Group/"+sub.Name),
 			})
 		}
 	}
 	return grants
 }
 
-// rulesAllow reports whether any rule grants (verb,resource).
-func rulesAllow(rules []model.PolicyRule, spec Spec) bool {
+// rulesAllow reports whether any rule grants the permission. If only rules with
+// resourceNames do, it also returns the names they are limited to.
+func rulesAllow(rules []model.PolicyRule, spec Spec) (bool, []string) {
+	var names []string
 	for _, r := range rules {
-		if verbMatch(r.Verbs, spec.Verb) && resourceMatch(r.Resources, spec.Resource) {
-			return true
+		if !verbMatch(r.Verbs, spec.Verb) || !groupMatch(r.APIGroups, spec.Groups) || !resourceMatch(r.Resources, spec.Resource) {
+			continue
+		}
+		if len(r.ResourceNames) == 0 {
+			return true, nil
+		}
+		if !namesApply(spec) {
+			continue
+		}
+		for _, n := range r.ResourceNames {
+			if !contains(names, n) {
+				names = append(names, n)
+			}
 		}
 	}
-	return false
+	return len(names) > 0, names
+}
+
+// namesApply: creating a new object and deleting a collection carry no object
+// name, so a rule limited by resourceNames never allows them.
+func namesApply(spec Spec) bool {
+	v := strings.ToLower(spec.Verb)
+	return strings.Contains(spec.Resource, "/") || v != "create" && v != "deletecollection"
 }
 
 func verbMatch(verbs []string, want string) bool {
@@ -112,29 +174,36 @@ func verbMatch(verbs []string, want string) bool {
 		// Asking for "any verb": true if the rule grants anything.
 		return len(verbs) > 0
 	}
-	for _, v := range verbs {
-		if v == "*" || strings.EqualFold(v, want) {
+	return contains(verbs, "*") || contains(verbs, strings.ToLower(want))
+}
+
+func groupMatch(groups, want []string) bool {
+	if len(want) == 0 {
+		return len(groups) > 0
+	}
+	if contains(groups, "*") {
+		return true
+	}
+	for _, g := range want {
+		if contains(groups, g) {
 			return true
 		}
 	}
 	return false
 }
 
+// resourceMatch follows the API server: "*" covers everything, "*/scale" covers
+// that subresource of everything, and "pods" does not cover "pods/exec".
 func resourceMatch(resources []string, want string) bool {
 	if want == "" || want == "*" {
 		return len(resources) > 0
 	}
-	// Normalise subresources: "pods/exec" — match on the base too.
-	base := want
-	if i := strings.Index(want, "/"); i >= 0 {
-		base = want[:i]
+	want = strings.ToLower(want)
+	if contains(resources, "*") || contains(resources, want) {
+		return true
 	}
-	for _, r := range resources {
-		if r == "*" || strings.EqualFold(r, want) || strings.EqualFold(r, base) {
-			return true
-		}
-	}
-	return false
+	_, sub, ok := strings.Cut(want, "/")
+	return ok && contains(resources, "*/"+sub)
 }
 
 func dedupe(gs []model.Grant) []model.Grant {

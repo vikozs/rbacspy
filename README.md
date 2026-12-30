@@ -17,7 +17,7 @@ $ rbacspy can delete secrets -n payments
 KIND    SUBJECT           SCOPE         VIA
 Group   platform-admins   cluster-wide  ClusterRoleBinding/admins → ClusterRole/cluster-admin
 User    alice             cluster-wide  ClusterRoleBinding/admins → ClusterRole/cluster-admin → via Group/platform-admins
-User    zun_contractor1   payments      RoleBinding/payments/contractor-edit → ClusterRole/edit (namespaced)
+User    contractor-jones  payments      RoleBinding/payments/contractor-edit → ClusterRole/edit (namespaced)
 ```
 
 That last column is the point. It's not enough to know *that* someone has access
@@ -33,6 +33,8 @@ RBAC graph. Good for answering questions and for evidence.
 rbacspy can delete secrets            # every subject + path, cluster-wide
 rbacspy can delete secrets -n payments
 rbacspy can '*' secrets               # anyone who can do anything to secrets
+rbacspy can create pods/exec          # subresources are separate permissions
+rbacspy can delete widgets.example.com  # a custom resource, by API group
 rbacspy subjects                      # inventory of every bound subject
 ```
 
@@ -46,24 +48,37 @@ rbacspy audit --policy --allow-writers ServiceAccount:argocd/argocd-application-
 ```
 
 ```
-SEVERITY  RULE                 SUBJECT/OBJECT             ISSUE
-CRITICAL  cluster-admin-grant  Group:platform-admins      Group is bound to cluster-admin
-WARNING   human-write-access   User:zun_contractor1       User has write access (namespace payments)
-WARNING   wildcard-role        ClusterRole/cluster-admin  Role grants all verbs on all resources
-INFO      user-direct-binding  User:zun_contractor1       Binding grants access to an individual user
+SEVERITY  RULE                 SUBJECT/OBJECT                                                ISSUE
+CRITICAL  cluster-admin-grant  Group:platform-admins in ClusterRoleBinding/admins            Group is bound to cluster-admin
+WARNING   human-write-access   User:contractor-jones                                         User has write access (namespace payments)
+WARNING   wildcard-role        ClusterRole/cluster-admin                                     Role grants all verbs on all resources
+INFO      user-direct-binding  User:contractor-jones in RoleBinding/payments/contractor-edit  Binding grants access to an individual user
 ```
+
+Add `--explain` for the full detail and every path, `--rule` to run single checks,
+and `--fail-on critical` to use it as a gate.
 
 The policy defaults encode conventions common in regulated, GitOps-run clusters:
 
 - **human-write-access** — humans (Users/Groups) should be read-only; changes go
   through a CD service account after review, not from people on the cluster.
-  Exempt legitimate automation with `--allow-writers`.
+  Exempt break-glass subjects with `--allow-writers`.
 - **user-direct-binding** — prefer Groups synced from the IdP over binding
   individual users, so joiner/leaver changes are automatic and access doesn't
   outlive people.
-- **wildcard-role** — flags Roles granting all verbs on all resources.
-- **cluster-admin-grant** — every cluster-admin subject, with human subjects
-  raised to critical.
+- **wildcard-role**: flags Roles granting all verbs on all resources. Limited to
+  one API group, such as an operator that owns its own, it is informational.
+- **cluster-admin-grant**: every subject with cluster-admin or a role that equals
+  it, with human subjects raised to critical. Bound in one namespace, it is one
+  level lower.
+- **broad-group-write**: everyone who is logged in, anonymous clients, or every
+  service account can change something.
+
+`--allow-writers` takes subjects as the output shows them, such as
+`Group:platform-admins` or `ServiceAccount:argocd/argocd-application-controller`.
+The match is exact. End an entry in `*` for a prefix (`ServiceAccount:argocd/*`).
+Allowing a group also covers what its members can do through it. Kubernetes' own
+component identities (`system:kube-scheduler` and so on) are not treated as people.
 
 If your conventions differ, the neutral mode still gives you everything; the
 policy layer is opt-in and its allow-list is yours to set.
@@ -87,13 +102,32 @@ tool at all.
 It runs fully offline too. Point it at a directory of `kubectl get -o json` dumps:
 
 ```sh
-mkdir dump
-for r in roles clusterroles rolebindings clusterrolebindings groups; do
-  oc get $r $( [ "$r" = groups ] || echo --all-namespaces ) -o json > dump/$r.json
-done
+(
+  set -euo pipefail
+  umask 077
+  mkdir dump
+  for r in roles clusterroles rolebindings clusterrolebindings; do
+    oc get "$r" -A -o json > "dump/$r.json"
+  done
+  # OpenShift only. Leave this line out on plain Kubernetes.
+  oc get groups -o json > dump/groups.json
+)
 rbacspy can delete secrets --from ./dump
 rbacspy audit --policy --from ./dump
 ```
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Everything was read, and `--fail-on` was not reached |
+| 1 | A policy finding at or above the `--fail-on` severity exists |
+| 2 | Bad command line, for example an unknown rule |
+| 3 | Roles or bindings could not be read, or group members are missing |
+
+Without all roles and bindings there is no answer at all: "no subject can" would
+be a guess. If only the groups cannot be read, the answer is shown with a note, and
+`--allow-incomplete` turns the exit code back to 0.
 
 ## Install
 
@@ -107,13 +141,18 @@ Or grab a binary from the [releases](https://github.com/vikozs/rbacspy/releases)
 
 - Expands every RoleBinding and ClusterRoleBinding to its Role/ClusterRole and
   rules.
-- Honours RBAC wildcards: `*` verbs and `*` resources match, and subresources
-  (`pods/exec`) match their base resource.
+- Follows the API server's matching: `*` verbs and resources, `*/scale` for a
+  subresource of everything. A rule on `pods` does not grant `pods/exec`.
+- Honours API groups. Built-in names (`secrets`, `deploy`) imply their group; for
+  anything else use `<resource>.<group>`, or a bare name to search all groups.
+- Shows `resourceNames`: a grant limited to named objects says so in the table
+  and in JSON (`resource_names`).
 - Resolves OpenShift **Group** subjects to their member users, so a person who
   gets access only through a group still shows up — with `via Group/...` in the
   path.
 - Treats ClusterRoleBindings as cluster-wide and RoleBindings as namespaced,
-  including the common case of a RoleBinding that references a ClusterRole.
+  including the common case of a RoleBinding that references a ClusterRole. Such a
+  binding never grants cluster-scoped resources like `nodes`.
 
 ### Limitations
 

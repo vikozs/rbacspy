@@ -77,7 +77,7 @@ release:
     cosign verify-blob \
       --certificate checksums.txt.pem \
       --signature checksums.txt.sig \
-      --certificate-identity-regexp 'https://github.com/vikozs/rbacspy' \
+      --certificate-identity-regexp '^https://github\.com/vikozs/rbacspy/\.github/workflows/release\.yml@refs/tags/v' \
       --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
       checksums.txt
     ```
