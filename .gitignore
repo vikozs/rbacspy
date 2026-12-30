@@ -1,3 +1,4 @@
 /rbacspy
 /dist/
 *.test
+/dump/

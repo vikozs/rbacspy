@@ -14,10 +14,10 @@ type Meta struct {
 // ---------- rules ----------
 
 type PolicyRule struct {
-	APIGroups     []string `json:"apiGroups,omitempty"`
-	Resources     []string `json:"resources,omitempty"`
-	ResourceNames []string `json:"resourceNames,omitempty"`
-	Verbs         []string `json:"verbs"`
+	APIGroups       []string `json:"apiGroups,omitempty"`
+	Resources       []string `json:"resources,omitempty"`
+	ResourceNames   []string `json:"resourceNames,omitempty"`
+	Verbs           []string `json:"verbs"`
 	NonResourceURLs []string `json:"nonResourceURLs,omitempty"`
 }
 
@@ -27,8 +27,8 @@ type Role struct {
 }
 
 type ClusterRole struct {
-	Meta        Meta         `json:"metadata"`
-	Rules       []PolicyRule `json:"rules"`
+	Meta            Meta         `json:"metadata"`
+	Rules           []PolicyRule `json:"rules"`
 	AggregationRule *struct {
 		ClusterRoleSelectors []map[string]any `json:"clusterRoleSelectors"`
 	} `json:"aggregationRule,omitempty"`
@@ -85,6 +85,9 @@ type State struct {
 	roleIdx    map[string]Role        // ns/name
 	clusterIdx map[string]ClusterRole // name
 	groupIdx   map[string][]string    // group name -> users
+
+	// Incomplete lists what should have been read but was not.
+	Incomplete []string
 }
 
 func (s *State) Index() {
@@ -102,9 +105,12 @@ func (s *State) Index() {
 	}
 }
 
-func (s *State) Role(ns, name string) (Role, bool)      { r, ok := s.roleIdx[ns+"/"+name]; return r, ok }
-func (s *State) ClusterRole(name string) (ClusterRole, bool) { r, ok := s.clusterIdx[name]; return r, ok }
-func (s *State) GroupUsers(name string) []string        { return s.groupIdx[name] }
+func (s *State) Role(ns, name string) (Role, bool) { r, ok := s.roleIdx[ns+"/"+name]; return r, ok }
+func (s *State) ClusterRole(name string) (ClusterRole, bool) {
+	r, ok := s.clusterIdx[name]
+	return r, ok
+}
+func (s *State) GroupUsers(name string) []string { return s.groupIdx[name] }
 
 // ---------- query results ----------
 
@@ -116,8 +122,12 @@ type Grant struct {
 	Namespace string  `json:"namespace,omitempty"` // "" == cluster-wide
 	// The chain that produced it, e.g. binding -> role -> rule, or
 	// group membership -> binding -> role.
-	Via []string `json:"via"`
-	ClusterWide bool `json:"cluster_wide"`
+	Via         []string `json:"via"`
+	ClusterWide bool     `json:"cluster_wide"`
+	// ResourceNames limits the grant to these objects. Empty means all of them.
+	ResourceNames []string `json:"resource_names,omitempty"`
+	// FromGroup is set when a user has the permission only as a group member.
+	FromGroup string `json:"from_group,omitempty"`
 }
 
 // Finding is a policy-lint result (only in --policy mode).
@@ -148,6 +158,7 @@ type Finding struct {
 	SeverityStr string   `json:"severity"`
 	Title       string   `json:"title"`
 	Detail      string   `json:"detail"`
-	Via         []string `json:"via,omitempty"`
-	Remedy      string   `json:"remedy,omitempty"`
+	// Paths lists every chain that leads to the finding, widest scope first.
+	Paths  [][]string `json:"paths,omitempty"`
+	Remedy string     `json:"remedy,omitempty"`
 }
